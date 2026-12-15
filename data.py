@@ -1,5 +1,7 @@
 """Data layer: download, stitch ETFs onto long-history proxies, cache to Parquet."""
+import re
 import warnings
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -7,6 +9,7 @@ import pandas as pd
 import config
 
 CACHE = Path(__file__).parent / config.CACHE_DIR / "prices_long.parquet"
+CUSTOM_CACHE_DIR = Path(__file__).parent / config.CACHE_DIR / "custom"
 
 
 # --- Fetchers ---------------------------------------------------------------
@@ -88,6 +91,37 @@ def load_prices(refresh: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
     order = [s.name for s in config.SERIES if s.name in levels.columns]
     # Different holiday calendars (e.g. FRED vs NYSE): bridge short gaps only
     return levels[order].ffill(limit=5), sources[order].ffill(limit=5)
+
+
+def _custom_cache_path(symbol: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", symbol).strip(".") or "symbol"
+    return CUSTOM_CACHE_DIR / f"{safe}.parquet"
+
+
+def load_custom_price(symbol: str, refresh: bool = False) -> pd.Series:
+    """Fetch and cache full-history daily prices for a custom Yahoo Finance symbol."""
+    symbol = symbol.strip().upper()
+    if not symbol:
+        raise ValueError("Ticker symbol cannot be empty")
+    path = _custom_cache_path(symbol)
+    if path.exists() and not refresh:
+        mtime_date = date.fromtimestamp(path.stat().st_mtime)
+        if mtime_date == date.today():
+            df = pd.read_parquet(path)
+            s = pd.Series(df["price"].values, index=pd.DatetimeIndex(df["date"], name="date"), name=symbol)
+            return s.sort_index()
+    s = _fetch_yahoo(symbol, start=config.START).rename(symbol)
+    s.index.name = "date"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"date": s.index, "price": s.values}).to_parquet(path, index=False)
+    return s
+
+
+def clear_custom_cache() -> None:
+    """Remove all cached custom ticker Parquet files."""
+    if CUSTOM_CACHE_DIR.exists():
+        for p in CUSTOM_CACHE_DIR.glob("*.parquet"):
+            p.unlink(missing_ok=True)
 
 
 def splice_audit(sources: pd.DataFrame) -> pd.DataFrame:

@@ -40,9 +40,15 @@ def _markers(fig, crash, window_days, row=None, col=None):
     kw = dict(row=row, col=col) if row else {}
     fig.add_vline(x=0, line_dash="dot", line_color="gray", **kw)
     tm = (crash["trough"] - crash["peak"]).days
-    if window_days[0] <= tm <= window_days[1]:
-        fig.add_vline(x=tm / M, line_dash="dot", line_color="crimson", **kw)
+    lo, hi = window_days
+    if lo is not None and hi is not None and not (math.isnan(lo) or math.isnan(hi)):
+        if lo <= tm <= hi:
+            fig.add_vline(x=tm / M, line_dash="dot", line_color="crimson", **kw)
     fig.add_hline(y=100, line_width=0.5, line_color="lightgray", **kw)
+
+
+def _has_window_data(w, series) -> bool:
+    return any(name in w and not w[name].dropna().empty for name in series)
 
 
 def event_panels(levels, crashes, series, pre_months=12, post_months=24, ncols=2):
@@ -56,11 +62,20 @@ def event_panels(levels, crashes, series, pre_months=12, post_months=24, ncols=2
     fig = make_subplots(rows=nrows, cols=ncols, subplot_titles=titles,
                         vertical_spacing=0.14 / max(nrows, 1) * 2, horizontal_spacing=0.06)
     styles = _styles()
+    legend_shown = False
     for i, c in enumerate(recs):
         r, k = i // ncols + 1, i % ncols + 1
         w = events.event_window(levels[series], c["peak"], pre_months, post_months)
-        _add_lines(fig, w, series, styles, r, k, legend=(i == 0))
-        _markers(fig, c, (w.index.min(), w.index.max()), r, k)
+        has_data = _has_window_data(w, series)
+        _add_lines(fig, w, series, styles, r, k, legend=(has_data and not legend_shown))
+        if has_data:
+            legend_shown = True
+            _markers(fig, c, (w.index.min(), w.index.max()), r, k)
+        else:
+            fig.add_annotation(
+                text="No data for this period", x=0.5, y=0.5,
+                xref="x domain", yref="y domain", showarrow=False,
+                font=dict(color="gray", size=12), row=r, col=k)
         fig.update_xaxes(title_text="months from peak" if r == nrows else None, row=r, col=k)
     fig.update_layout(height=340 * nrows, template="plotly_white",
                       legend=dict(orientation="h", y=-0.08), hovermode="x unified",
@@ -72,8 +87,15 @@ def event_panels(levels, crashes, series, pre_months=12, post_months=24, ncols=2
 def single_event(levels, crash, series, pre_months=12, post_months=24):
     w = events.event_window(levels[series], crash["peak"], pre_months, post_months)
     fig = go.Figure()
+    has_data = _has_window_data(w, series)
     _add_lines(fig, w, series, _styles())
-    _markers(fig, crash, (w.index.min(), w.index.max()))
+    if has_data:
+        _markers(fig, crash, (w.index.min(), w.index.max()))
+    else:
+        fig.add_annotation(
+            text="No data for this period", x=0.5, y=0.5,
+            xref="paper", yref="paper", showarrow=False,
+            font=dict(color="gray", size=14))
     fig.update_layout(
         title=f"{crash['name']} (peak {crash['peak']:%Y-%m-%d}, trough {crash['trough']:%Y-%m-%d})",
         xaxis_title="months from S&P 500 peak", yaxis_title="indexed, peak = 100",
